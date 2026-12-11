@@ -34,10 +34,17 @@ import {
   Tag,
   Calendar,
   Code2,
-  Link2
+  Link2,
+  Loader2,
+  Github,
+  Linkedin,
+  Mail,
+  Phone,
+  MapPin
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { ProjectItem, EducationItem } from '../../types';
+import { uploadAssetWithFallback } from '../../services/firebaseService';
 
 const POPULAR_SKILL_SUGGESTIONS = [
   'Java',
@@ -62,7 +69,7 @@ const POPULAR_SKILL_SUGGESTIONS = [
   'Postman'
 ];
 
-type TabType = 'projects' | 'skills' | 'education' | 'cta' | 'inbox';
+type TabType = 'projects' | 'skills' | 'education' | 'cta' | 'socials' | 'inbox';
 
 const QUICK_CATEGORY_OPTIONS = [
   'Full Stack',
@@ -141,6 +148,7 @@ const EditableProjectCard: React.FC<EditableProjectCardProps> = ({
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isSavedRecently, setIsSavedRecently] = useState(false);
+  const [isUploadingImg, setIsUploadingImg] = useState(false);
 
   // Local state for all fields to guarantee zero typing latency, zero focus loss, and zero dropped keys
   const [title, setTitle] = useState(proj.title || '');
@@ -275,38 +283,29 @@ const EditableProjectCard: React.FC<EditableProjectCardProps> = ({
     showSavedIndicator();
   };
 
-  const handleImageFile = (file: File) => {
+  const handleImageFile = async (file: File) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       alert('Please select a valid image file (PNG, JPG, WebP, SVG)');
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Image file size is too large (max 5MB).');
+    if (file.size > 10 * 1024 * 1024) {
+      alert('Image file size is too large (max 10MB).');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      const res = e.target?.result as string;
-      if (res) {
-        let finalUrl = res;
-        try {
-          const uploadRes = await fetch('/api/upload', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fileName: file.name, fileData: res })
-          });
-          if (uploadRes.ok) {
-            const data = await uploadRes.json();
-            if (data.url) finalUrl = data.url;
-          }
-        } catch (err) {
-          console.warn('Image upload to server failed, using local format:', err);
-        }
-        handleImageChange(finalUrl);
+
+    setIsUploadingImg(true);
+    try {
+      const result = await uploadAssetWithFallback(file, 'projects');
+      if (result.warning) {
+        alert(result.warning);
       }
-    };
-    reader.readAsDataURL(file);
+      handleImageChange(result.url);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload project image.');
+    } finally {
+      setIsUploadingImg(false);
+    }
   };
 
   return (
@@ -626,11 +625,16 @@ const EditableProjectCard: React.FC<EditableProjectCardProps> = ({
           <div className="sm:col-span-3 space-y-2">
             <div className="flex items-center gap-2 flex-wrap">
               <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold cursor-pointer transition-colors shadow-2xs">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload Local File</span>
+                {isUploadingImg ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>{isUploadingImg ? 'Uploading...' : 'Upload Image'}</span>
                 <input
                   type="file"
                   accept="image/*"
+                  disabled={isUploadingImg}
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -1042,6 +1046,7 @@ export const CMSAdminDrawer: React.FC = () => {
     isAdminOpen,
     setIsAdminOpen,
     logoutAdmin,
+    updateProfile,
     addSkill,
     deleteSkill,
     updateSkillItem,
@@ -1068,8 +1073,10 @@ export const CMSAdminDrawer: React.FC = () => {
 
   // PDF Resume upload state
   const [isDraggingPdf, setIsDraggingPdf] = useState(false);
+  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
   const [pdfUploadError, setPdfUploadError] = useState('');
   const [customPdfUrlInput, setCustomPdfUrlInput] = useState('');
+  const [isUploadingNewProjImg, setIsUploadingNewProjImg] = useState(false);
 
   // Project search and filter in Admin
   const [projectSearchQuery, setProjectSearchQuery] = useState('');
@@ -1137,7 +1144,7 @@ export const CMSAdminDrawer: React.FC = () => {
     setTimeout(() => setSaveToast(false), 2500);
   };
 
-  const handlePdfFileUpload = (file: File) => {
+  const handlePdfFileUpload = async (file: File) => {
     if (!file) return;
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setPdfUploadError('Please select a valid PDF document (.pdf)');
@@ -1149,42 +1156,22 @@ export const CMSAdminDrawer: React.FC = () => {
     }
 
     setPdfUploadError('');
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      const result = event.target?.result as string;
-      if (result) {
-        let finalPdfUrl = result;
-        let finalFileName = file.name;
-
-        // Upload to server disk storage for permanent multi-device sync
-        try {
-          const res = await fetch('/api/upload', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fileName: file.name, fileData: result })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.url) {
-              finalPdfUrl = data.url;
-              finalFileName = data.fileName || file.name;
-            }
-          }
-        } catch (uploadErr) {
-          console.warn('Direct server upload failed; saved in client database:', uploadErr);
-        }
-
-        updateResumeSettings({
-          pdfUrl: finalPdfUrl,
-          pdfFileName: finalFileName
-        });
-        triggerSaveNotification();
+    setIsUploadingPdf(true);
+    try {
+      const result = await uploadAssetWithFallback(file, 'resumes');
+      if (result.warning) {
+        setPdfUploadError(result.warning);
       }
-    };
-    reader.onerror = () => {
-      setPdfUploadError('Failed to read PDF file. Please try again.');
-    };
-    reader.readAsDataURL(file);
+      updateResumeSettings({
+        pdfUrl: result.url,
+        pdfFileName: result.fileName
+      });
+      triggerSaveNotification();
+    } catch (err: any) {
+      setPdfUploadError(err?.message || 'Failed to upload PDF file. Please try again.');
+    } finally {
+      setIsUploadingPdf(false);
+    }
   };
 
   const handleCustomPdfUrlSave = () => {
@@ -1205,8 +1192,8 @@ export const CMSAdminDrawer: React.FC = () => {
     triggerSaveNotification();
   };
 
-  // Helper for Project Image Upload from local disk
-  const handleProjectImageFile = (file: File, isEdit: boolean = false) => {
+  // Helper for Project Image Upload (Firebase Storage primary, local server/client fallback)
+  const handleProjectImageFile = async (file: File, isEdit: boolean = false) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       alert('Please select a valid image file (PNG, JPG, WebP, SVG, GIF)');
@@ -1217,34 +1204,22 @@ export const CMSAdminDrawer: React.FC = () => {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      const result = e.target?.result as string;
-      if (result) {
-        let finalUrl = result;
-
-        try {
-          const res = await fetch('/api/upload', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fileName: file.name, fileData: result })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.url) finalUrl = data.url;
-          }
-        } catch (uploadErr) {
-          console.warn('Project image server upload failed, using client data URL:', uploadErr);
-        }
-
-        if (isEdit) {
-          setEditProjectForm((prev) => ({ ...prev, image: finalUrl }));
-        } else {
-          setNewProjectForm((prev) => ({ ...prev, image: finalUrl }));
-        }
+    setIsUploadingNewProjImg(true);
+    try {
+      const result = await uploadAssetWithFallback(file, 'projects');
+      if (result.warning) {
+        alert(result.warning);
       }
-    };
-    reader.readAsDataURL(file);
+      if (isEdit) {
+        setEditProjectForm((prev) => ({ ...prev, image: result.url }));
+      } else {
+        setNewProjectForm((prev) => ({ ...prev, image: result.url }));
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Failed to upload project image.');
+    } finally {
+      setIsUploadingNewProjImg(false);
+    }
   };
 
   const handleDuplicateProject = (proj: ProjectItem) => {
@@ -1527,6 +1502,18 @@ export const CMSAdminDrawer: React.FC = () => {
           >
             <FileText className="w-3.5 h-3.5" />
             <span>Resume & CTA</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('socials')}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg transition-colors shrink-0 cursor-pointer ${
+              activeTab === 'socials'
+                ? 'bg-white text-blue-700 shadow-2xs font-bold'
+                : 'hover:bg-slate-200/70 text-slate-700'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Social Links</span>
           </button>
 
           <button
@@ -2015,11 +2002,18 @@ export const CMSAdminDrawer: React.FC = () => {
                         {/* File Upload Button */}
                         <div className="flex items-center gap-2">
                           <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold cursor-pointer transition-colors shadow-2xs">
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>Upload Local Image File</span>
+                            {isUploadingNewProjImg ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {isUploadingNewProjImg ? 'Uploading...' : 'Upload Image File'}
+                            </span>
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={isUploadingNewProjImg}
                               className="hidden"
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
@@ -2596,20 +2590,30 @@ export const CMSAdminDrawer: React.FC = () => {
 
                   <div className="flex flex-col items-center justify-center gap-2">
                     <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                      <FileUp className="w-6 h-6" />
+                      {isUploadingPdf ? (
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                      ) : (
+                        <FileUp className="w-6 h-6" />
+                      )}
                     </div>
                     <div>
                       <p className="text-xs font-bold text-slate-800">
-                        Drag and drop your Resume PDF here, or{' '}
-                        <label
-                          htmlFor="resume-pdf-file-input"
-                          className="text-indigo-600 hover:text-indigo-700 underline cursor-pointer font-bold"
-                        >
-                          Browse File
-                        </label>
+                        {isUploadingPdf ? (
+                          <span>Uploading Resume PDF to Storage...</span>
+                        ) : (
+                          <>
+                            Drag and drop your Resume PDF here, or{' '}
+                            <label
+                              htmlFor="resume-pdf-file-input"
+                              className="text-indigo-600 hover:text-indigo-700 underline cursor-pointer font-bold"
+                            >
+                              Browse File
+                            </label>
+                          </>
+                        )}
                       </p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Supports standard PDF files up to 8MB
+                        Supports PDF files up to 20MB
                       </p>
                     </div>
                   </div>
@@ -2764,6 +2768,280 @@ export const CMSAdminDrawer: React.FC = () => {
             </div>
           )}
 
+          {/* TAB: SOCIAL & CONTACT LINKS */}
+          {activeTab === 'socials' && (
+            <div className="space-y-6">
+              <div className="bg-gradient-to-r from-slate-900 to-indigo-950 text-white p-5 rounded-2xl shadow-md border border-slate-800 flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-600/30 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
+                  <Link2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    LinkedIn, GitHub & Contact Links
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Add or update your profile links shown in the Contact section and Resume header
+                  </p>
+                </div>
+              </div>
+
+              {/* LinkedIn & GitHub Card */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-5">
+                {/* LinkedIn URL */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <Linkedin className="w-4 h-4 text-blue-600" />
+                      <span>LinkedIn Profile URL</span>
+                    </label>
+                    {data.profile.socials.linkedin && (
+                      <a
+                        href={
+                          /^https?:\/\//i.test(data.profile.socials.linkedin.trim())
+                            ? data.profile.socials.linkedin.trim()
+                            : `https://${data.profile.socials.linkedin.trim()}`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800"
+                      >
+                        <span>Open Link</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="admin-linkedin-url-input"
+                      type="url"
+                      value={data.profile.socials.linkedin || ''}
+                      onChange={(e) =>
+                        updateProfile({
+                          socials: { ...data.profile.socials, linkedin: e.target.value }
+                        })
+                      }
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        if (val && !/^https?:\/\//i.test(val)) {
+                          updateProfile({
+                            socials: { ...data.profile.socials, linkedin: `https://${val}` }
+                          });
+                        }
+                      }}
+                      placeholder="https://www.linkedin.com/in/your-username"
+                      className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-100 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const clip = await navigator.clipboard.readText();
+                          if (clip.trim()) {
+                            const normalized = /^https?:\/\//i.test(clip.trim())
+                              ? clip.trim()
+                              : `https://${clip.trim()}`;
+                            updateProfile({
+                              socials: { ...data.profile.socials, linkedin: normalized }
+                            });
+                            triggerSaveNotification();
+                          }
+                        } catch {
+                          alert('Clipboard paste blocked by browser. Please paste directly into the field.');
+                        }
+                      }}
+                      className="px-3 py-2.5 text-xs font-semibold bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-xl transition-colors cursor-pointer shrink-0"
+                    >
+                      Paste
+                    </button>
+                    {data.profile.socials.linkedin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updateProfile({
+                            socials: { ...data.profile.socials, linkedin: '' }
+                          });
+                          triggerSaveNotification();
+                        }}
+                        className="p-2.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl border border-slate-200 bg-white transition-colors cursor-pointer"
+                        title="Remove LinkedIn link"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* GitHub URL */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <Github className="w-4 h-4 text-slate-900" />
+                      <span>GitHub Profile URL</span>
+                    </label>
+                    {data.profile.socials.github && (
+                      <a
+                        href={
+                          /^https?:\/\//i.test(data.profile.socials.github.trim())
+                            ? data.profile.socials.github.trim()
+                            : `https://${data.profile.socials.github.trim()}`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800"
+                      >
+                        <span>Open Link</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="admin-github-url-input"
+                      type="url"
+                      value={data.profile.socials.github || ''}
+                      onChange={(e) =>
+                        updateProfile({
+                          socials: { ...data.profile.socials, github: e.target.value }
+                        })
+                      }
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        if (val && !/^https?:\/\//i.test(val)) {
+                          updateProfile({
+                            socials: { ...data.profile.socials, github: `https://${val}` }
+                          });
+                        }
+                      }}
+                      placeholder="https://github.com/your-username"
+                      className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm bg-white text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-100 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const clip = await navigator.clipboard.readText();
+                          if (clip.trim()) {
+                            const normalized = /^https?:\/\//i.test(clip.trim())
+                              ? clip.trim()
+                              : `https://${clip.trim()}`;
+                            updateProfile({
+                              socials: { ...data.profile.socials, github: normalized }
+                            });
+                            triggerSaveNotification();
+                          }
+                        } catch {
+                          alert('Clipboard paste blocked by browser. Please paste directly into the field.');
+                        }
+                      }}
+                      className="px-3 py-2.5 text-xs font-semibold bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-xl transition-colors cursor-pointer shrink-0"
+                    >
+                      Paste
+                    </button>
+                    {data.profile.socials.github && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updateProfile({
+                            socials: { ...data.profile.socials, github: '' }
+                          });
+                          triggerSaveNotification();
+                        }}
+                        className="p-2.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl border border-slate-200 bg-white transition-colors cursor-pointer"
+                        title="Remove GitHub link"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Contact Info Card */}
+              <div className="p-5 rounded-2xl border border-slate-200 bg-white space-y-4">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Direct Contact Details
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Email Address</span>
+                    </label>
+                    <input
+                      type="email"
+                      value={data.profile.socials.email || ''}
+                      onChange={(e) =>
+                        updateProfile({
+                          socials: { ...data.profile.socials, email: e.target.value }
+                        })
+                      }
+                      placeholder="you@example.com"
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Phone / WhatsApp</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={data.profile.socials.phone || ''}
+                      onChange={(e) =>
+                        updateProfile({
+                          socials: { ...data.profile.socials, phone: e.target.value }
+                        })
+                      }
+                      placeholder="+91-9363649788"
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Location</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={data.profile.socials.location || ''}
+                      onChange={(e) =>
+                        updateProfile({
+                          socials: { ...data.profile.socials, location: e.target.value }
+                        })
+                      }
+                      placeholder="City, State, Country"
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm bg-white focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const gh = (data.profile.socials.github || '').trim();
+                    const li = (data.profile.socials.linkedin || '').trim();
+                    updateProfile({
+                      socials: {
+                        ...data.profile.socials,
+                        github: gh && !/^https?:\/\//i.test(gh) ? `https://${gh}` : gh,
+                        linkedin: li && !/^https?:\/\//i.test(li) ? `https://${li}` : li
+                      }
+                    });
+                    triggerSaveNotification();
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Save Social Links</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* TAB 7: MESSAGES INBOX */}
           {activeTab === 'inbox' && (
             <div className="space-y-4">
@@ -2855,7 +3133,7 @@ export const CMSAdminDrawer: React.FC = () => {
         {/* Footer Actions */}
         <div className="bg-slate-50 border-t border-slate-200 px-6 py-3 flex items-center justify-between shrink-0">
           <span className="text-xs text-slate-500">
-            Auto-persisted to browser storage
+            Auto-persisted to database
           </span>
           <button
             onClick={() => setIsAdminOpen(false)}

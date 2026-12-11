@@ -10,14 +10,34 @@ export const ResumeModal: React.FC = () => {
 
   const { profile, education, experience, projects, skillsCategories, resume, awards } = data;
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (resume.pdfUrl) {
-      const link = document.createElement('a');
-      link.href = resume.pdfUrl;
-      link.download = resume.pdfFileName || `${profile.name.replace(/\s+/g, '_')}_Resume.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const fileName = resume.pdfFileName || `${profile.name.replace(/\s+/g, '_')}_Resume.pdf`;
+      if (resume.pdfUrl.startsWith('data:') || resume.pdfUrl.startsWith('/')) {
+        const link = document.createElement('a');
+        link.href = resume.pdfUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return;
+      }
+
+      try {
+        const res = await fetch(resume.pdfUrl);
+        if (!res.ok) throw new Error('Fetch failed');
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+      } catch {
+        window.open(resume.pdfUrl, '_blank', 'noopener,noreferrer');
+      }
     } else {
       window.print();
     }
@@ -54,24 +74,13 @@ export const ResumeModal: React.FC = () => {
 
           <div className="flex items-center gap-2.5">
             {/* Single prominent Download button */}
-            {resume.pdfUrl ? (
-              <a
-                href={resume.pdfUrl}
-                download={resume.pdfFileName || `${profile.name.replace(/\s+/g, '_')}_Resume.pdf`}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 rounded-xl text-white transition-all shadow-md shadow-amber-600/30 active:scale-95 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download</span>
-              </a>
-            ) : (
-              <button
-                onClick={handleDownload}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 rounded-xl text-white transition-all shadow-md shadow-amber-600/30 active:scale-95 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download PDF</span>
-              </button>
-            )}
+            <button
+              onClick={handleDownload}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 rounded-xl text-white transition-all shadow-md shadow-amber-600/30 active:scale-95 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>{resume.pdfUrl ? 'Download' : 'Download PDF'}</span>
+            </button>
 
             <button
               onClick={() => setIsResumeModalOpen(false)}

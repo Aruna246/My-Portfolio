@@ -3,6 +3,12 @@ import { useCMS } from '../context/CMSContext';
 import { Mail, MapPin, Github, Linkedin, Send, CheckCircle2, Phone, Sparkles } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
+const normalizeUrl = (url: string) => {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+};
+
 export const ContactSection: React.FC = () => {
   const { data, addMessage } = useCMS();
   const { profile } = data;
@@ -154,7 +160,7 @@ export const ContactSection: React.FC = () => {
             <div className="flex items-center gap-3 pt-2">
               {profile.socials.github && (
                 <a
-                  href={profile.socials.github}
+                  href={normalizeUrl(profile.socials.github)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-2 px-4 py-3 rounded-xl bg-white border border-[#E7E2D6] hover:border-amber-400 text-stone-700 hover:text-stone-900 transition-all shadow-xs hover:scale-105 font-bold text-xs"
@@ -166,7 +172,7 @@ export const ContactSection: React.FC = () => {
               )}
               {profile.socials.linkedin && (
                 <a
-                  href={profile.socials.linkedin}
+                  href={normalizeUrl(profile.socials.linkedin)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex items-center gap-2 px-4 py-3 rounded-xl bg-white border border-[#E7E2D6] hover:border-amber-400 text-amber-800 hover:text-amber-900 transition-all shadow-xs hover:scale-105 font-bold text-xs"

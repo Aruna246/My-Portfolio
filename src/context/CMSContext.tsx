@@ -14,6 +14,16 @@ import {
 import { initialPortfolioData } from '../initialData';
 import { idbGet, idbSet } from '../utils/storage';
 import { sanitizePortfolioData } from '../utils/sanitizeData';
+import { getFirebaseClients } from '../lib/firebase';
+import {
+  savePortfolioToFirebase,
+  subscribePortfolioFromFirebase,
+  subscribeMessagesFromFirebase,
+  addMessageToFirebase,
+  markMessageReadInFirebase,
+  deleteMessageInFirebase,
+  clearAllMessagesInFirebase
+} from '../services/firebaseService';
 
 const STORAGE_KEY = 'indhu_portfolio_cms_v4';
 const MESSAGES_KEY = 'indhu_portfolio_messages_v2';
@@ -79,6 +89,15 @@ interface CMSContextType {
   exportDataJSON: () => string;
   importDataJSON: (jsonStr: string) => boolean;
   resetToDefaults: () => void;
+
+  // Firebase Database & Storage Status
+  firebaseConfigured: boolean;
+  firebaseProjectId: string | null;
+  firebaseConfigSource: 'env' | 'none';
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
+  lastSyncError: string | null;
+  syncToFirebaseNow: () => Promise<boolean>;
+  refreshFirebaseConnection: () => void;
 }
 
 const CMSContext = createContext<CMSContextType | undefined>(undefined);
@@ -137,6 +156,25 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeSection, setActiveSection] = useState('home');
   const [isEditMode, setIsEditMode] = useState(false);
   const lastSavedJsonRef = useRef<string>('');
+  const [connectionVersion, setConnectionVersion] = useState(0);
+  const initialClient = getFirebaseClients();
+  const [firebaseConfigured, setFirebaseConfigured] = useState<boolean>(initialClient.isConfigured);
+  const [firebaseProjectId, setFirebaseProjectId] = useState<string | null>(initialClient.projectId);
+  const [firebaseConfigSource, setFirebaseConfigSource] = useState<'env' | 'none'>(initialClient.source);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error' | 'offline'>(
+    initialClient.isConfigured ? 'syncing' : 'offline'
+  );
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+
+  const refreshFirebaseConnection = () => {
+    const client = getFirebaseClients();
+    setFirebaseConfigured(client.isConfigured);
+    setFirebaseProjectId(client.projectId);
+    setFirebaseConfigSource(client.source);
+    setSyncStatus(client.isConfigured ? 'syncing' : 'offline');
+    setLastSyncError(null);
+    setConnectionVersion((v) => v + 1);
+  };
 
   // Login handler
   const loginAdmin = (username: string, pass: string): boolean => {
@@ -170,15 +208,22 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // On mount: Fetch latest shared server data (ensures mobile & desktop are 100% in sync)
+  // On mount (or Firebase config refresh): Subscribe to Firebase Firestore + fallback to local server / IndexedDB
   useEffect(() => {
     let isMounted = true;
+    const client = getFirebaseClients();
+    setFirebaseConfigured(client.isConfigured);
+    setFirebaseProjectId(client.projectId);
+    setFirebaseConfigSource(client.source);
 
-    async function loadSharedData() {
-      // 1. Try server API
+    let unsubPortfolio = () => {};
+    let unsubMessages = () => {};
+
+    async function loadLocalFallback() {
       try {
         const res = await fetch('/api/portfolio');
-        if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
           const serverData = await res.json();
           if (serverData && !serverData.notFound && isMounted) {
             const clean = sanitizePortfolioData(serverData);
@@ -189,47 +234,108 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             try {
               localStorage.setItem(STORAGE_KEY, jsonStr);
             } catch (e) {}
-            return;
+            return clean;
           }
         }
       } catch (err) {
-        console.warn('Server portfolio API not reachable, checking IndexedDB cache:', err);
+        console.warn('Local server portfolio API not reachable, checking IndexedDB cache:', err);
       }
 
-      // 2. Fall back to IndexedDB (unlimited storage)
       try {
         const idbData = await idbGet<PortfolioCMSData>('portfolio_data');
         if (idbData && isMounted) {
           const clean = sanitizePortfolioData(idbData);
           lastSavedJsonRef.current = JSON.stringify(clean);
           setData(clean);
+          return clean;
         }
       } catch (err) {
         console.warn('IndexedDB read failed:', err);
       }
+      return null;
     }
 
-    loadSharedData();
+    if (client.isConfigured) {
+      setSyncStatus('syncing');
+
+      unsubPortfolio = subscribePortfolioFromFirebase(
+        (remoteData) => {
+          if (!isMounted) return;
+          const jsonStr = JSON.stringify(remoteData);
+          if (jsonStr !== lastSavedJsonRef.current) {
+            lastSavedJsonRef.current = jsonStr;
+            setData(remoteData);
+            idbSet('portfolio_data', remoteData);
+            try {
+              localStorage.setItem(STORAGE_KEY, jsonStr);
+            } catch (e) {}
+          }
+          setSyncStatus('synced');
+          setLastSyncError(null);
+        },
+        async () => {
+          // Document doesn't exist in Firestore yet — seed it from local server data or current state
+          if (!isMounted) return;
+          try {
+            const fallbackData = (await loadLocalFallback()) || data;
+            await savePortfolioToFirebase(fallbackData);
+            if (isMounted) {
+              lastSavedJsonRef.current = JSON.stringify(fallbackData);
+              setSyncStatus('synced');
+              setLastSyncError(null);
+            }
+          } catch (seedErr: any) {
+            console.warn('Initial Firestore seed failed:', seedErr);
+            if (isMounted) {
+              setSyncStatus('error');
+              setLastSyncError(seedErr?.message || 'Failed to initialize Firestore document.');
+            }
+          }
+        },
+        (err) => {
+          if (!isMounted) return;
+          setSyncStatus('error');
+          setLastSyncError(err?.message || 'Firestore connection error.');
+          loadLocalFallback();
+        }
+      );
+
+      unsubMessages = subscribeMessagesFromFirebase(
+        (remoteMsgs) => {
+          if (!isMounted) return;
+          setMessages(remoteMsgs);
+        },
+        (err) => {
+          console.warn('Firestore messages sync notice:', err);
+        }
+      );
+    } else {
+      setSyncStatus('offline');
+      loadLocalFallback();
+    }
+
     return () => {
       isMounted = false;
+      unsubPortfolio();
+      unsubMessages();
     };
-  }, []);
+  }, [connectionVersion]);
 
-  // Persistent Sync to IndexedDB, LocalStorage, and Server API
+  // Persistent Sync to IndexedDB, LocalStorage, Firebase Firestore, and optional local dev API
   useEffect(() => {
     const currentJson = JSON.stringify(data);
 
-    // 1. Always save to IndexedDB (no 5MB quota limit, safely holds PDFs & images)
+    // 1. Always save to IndexedDB (no 5MB quota limit)
     idbSet('portfolio_data', data);
 
     // 2. Try saving to localStorage for quick bootstrap
     try {
       localStorage.setItem(STORAGE_KEY, currentJson);
     } catch (e) {
-      console.warn('localStorage quota exceeded; saved safely to IndexedDB and server instead.');
+      console.warn('localStorage quota exceeded; saved safely to IndexedDB/Firebase instead.');
     }
 
-    // Skip server POST if this is initial mount or data hasn't changed
+    // Skip remote write on initial mount or when update originated from Firestore snapshot
     if (!lastSavedJsonRef.current) {
       lastSavedJsonRef.current = currentJson;
       return;
@@ -241,19 +347,61 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     lastSavedJsonRef.current = currentJson;
 
-    // 3. Sync to Server file so all devices (Mobile & Desktop) see the exact same updates permanently
-    const timer = setTimeout(() => {
-      fetch('/api/portfolio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: currentJson
-      }).catch((err) => {
-        console.warn('Auto-sync to server portfolio API failed:', err);
-      });
+    const timer = setTimeout(async () => {
+      // 3. Sync to Firebase Firestore (Primary Cloud Database for Desktop, Mobile & Vercel)
+      const client = getFirebaseClients();
+      if (client.isConfigured) {
+        setSyncStatus('syncing');
+        try {
+          await savePortfolioToFirebase(data);
+          setSyncStatus('synced');
+          setLastSyncError(null);
+        } catch (err: any) {
+          console.error('Firebase Firestore sync failed:', err);
+          setSyncStatus('error');
+          setLastSyncError(err?.message || 'Failed to save changes to Firestore.');
+        }
+      }
+
+      // 4. Optional local dev server backup (only works on Vite dev server)
+      if (
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1' ||
+          window.location.hostname.startsWith('192.168.') ||
+          window.location.hostname.startsWith('10.'))
+      ) {
+        fetch('/api/portfolio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: currentJson
+        }).catch(() => {});
+      }
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [data]);
+  }, [data, connectionVersion]);
+
+  const syncToFirebaseNow = async (): Promise<boolean> => {
+    const client = getFirebaseClients();
+    if (!client.isConfigured) {
+      setSyncStatus('offline');
+      setLastSyncError('Firebase is not configured.');
+      return false;
+    }
+    setSyncStatus('syncing');
+    try {
+      await savePortfolioToFirebase(data);
+      lastSavedJsonRef.current = JSON.stringify(data);
+      setSyncStatus('synced');
+      setLastSyncError(null);
+      return true;
+    } catch (err: any) {
+      setSyncStatus('error');
+      setLastSyncError(err?.message || 'Manual sync failed.');
+      return false;
+    }
+  };
 
   useEffect(() => {
     try {
@@ -463,10 +611,10 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
-  // Messages
+  // Messages (saved to local state + Firebase Firestore)
   const addMessage = (msg: { name: string; email: string; subject: string; message: string }) => {
     const newMsg: ContactMessage = {
-      id: `msg-${Date.now()}`,
+      id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: msg.name,
       email: msg.email,
       subject: msg.subject || 'Portfolio Inquiry',
@@ -475,20 +623,32 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       read: false
     };
     setMessages((prev) => [newMsg, ...prev]);
+    addMessageToFirebase(newMsg).catch((err) =>
+      console.warn('Failed to save message to Firebase:', err)
+    );
   };
 
   const markMessageRead = (id: string) => {
     setMessages((prev) =>
       prev.map((m) => (m.id === id ? { ...m, read: true } : m))
     );
+    markMessageReadInFirebase(id).catch((err) =>
+      console.warn('Failed to mark message read in Firebase:', err)
+    );
   };
 
   const deleteMessage = (id: string) => {
     setMessages((prev) => prev.filter((m) => m.id !== id));
+    deleteMessageInFirebase(id).catch((err) =>
+      console.warn('Failed to delete message in Firebase:', err)
+    );
   };
 
   const clearAllMessages = () => {
     setMessages([]);
+    clearAllMessagesInFirebase().catch((err) =>
+      console.warn('Failed to clear messages in Firebase:', err)
+    );
   };
 
   // Export / Import
@@ -559,7 +719,14 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearAllMessages,
         exportDataJSON,
         importDataJSON,
-        resetToDefaults
+        resetToDefaults,
+        firebaseConfigured,
+        firebaseProjectId,
+        firebaseConfigSource,
+        syncStatus,
+        lastSyncError,
+        syncToFirebaseNow,
+        refreshFirebaseConnection
       }}
     >
       {children}
