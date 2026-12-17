@@ -19,14 +19,40 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({ pdfDataUrl, fi
   const [numPages, setNumPages] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [useIframeFallback, setUseIframeFallback] = useState<boolean>(false);
   const [scale, setScale] = useState<number>(1.2);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+
+  const handleDirectDownload = async () => {
+    try {
+      const res = await fetch(pdfDataUrl);
+      if (!res.ok) throw new Error('Network error');
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = fileName || 'Resume.pdf';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch {
+      window.open(pdfDataUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   // Load PDF Document
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
     setError(null);
+    setUseIframeFallback(false);
+
+    if (!pdfDataUrl || (!pdfDataUrl.startsWith('http') && !pdfDataUrl.startsWith('data:') && !pdfDataUrl.startsWith('/'))) {
+      setError('Invalid PDF URL provided.');
+      setLoading(false);
+      return;
+    }
 
     const loadPdf = async () => {
       try {
@@ -53,9 +79,9 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({ pdfDataUrl, fi
           setLoading(false);
         }
       } catch (err: any) {
-        console.error('Error rendering PDF:', err);
+        console.warn('PDF.js canvas rendering failed, falling back to iframe viewer:', err);
         if (isMounted) {
-          setError(err?.message || 'Failed to render PDF preview.');
+          setUseIframeFallback(true);
           setLoading(false);
         }
       }
@@ -74,7 +100,11 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({ pdfDataUrl, fi
       <div className="px-4 py-2 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between text-xs text-slate-300 shrink-0">
         <div className="flex items-center gap-2">
           <span className="font-semibold text-slate-200">
-            {loading ? 'Loading pages...' : `${numPages} ${numPages === 1 ? 'Page' : 'Pages'}`}
+            {loading
+              ? 'Loading pages...'
+              : useIframeFallback
+                ? 'PDF Document'
+                : `${numPages} ${numPages === 1 ? 'Page' : 'Pages'}`}
           </span>
           {fileName && (
             <span className="hidden sm:inline-block text-slate-500 font-mono text-[11px] truncate max-w-xs">
@@ -130,19 +160,35 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({ pdfDataUrl, fi
           <div className="flex flex-col items-center justify-center my-auto py-12 px-6 max-w-md text-center bg-slate-800/80 rounded-2xl border border-slate-700 text-slate-300 space-y-4">
             <AlertCircle className="w-10 h-10 text-amber-400" />
             <div>
-              <h4 className="text-sm font-bold text-white mb-1">Preview Notice</h4>
+              <h4 className="text-sm font-bold text-white mb-1">Unable to Load PDF</h4>
               <p className="text-xs text-slate-400">
-                The document is ready for instant download using the button below.
+                {error}
               </p>
             </div>
-            <a
-              href={pdfDataUrl}
-              download={fileName || 'Resume.pdf'}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shadow-md"
-            >
-              <Download className="w-4 h-4" />
-              <span>Download PDF File</span>
-            </a>
+            {pdfDataUrl && (
+              <button
+                type="button"
+                onClick={handleDirectDownload}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download PDF File</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {!loading && !error && useIframeFallback && (
+          <div className="w-full h-full min-h-[65vh] flex-1 rounded-xl overflow-hidden border border-slate-700/80 bg-white shadow-2xl">
+            <iframe
+              src={`${pdfDataUrl}#toolbar=0&navpanes=0`}
+              title={fileName || 'Resume PDF Preview'}
+              className="w-full h-full min-h-[65vh] border-0"
+              style={{
+                transform: scale !== 1.2 ? `scale(${scale / 1.2})` : undefined,
+                transformOrigin: 'top center',
+              }}
+            />
           </div>
         )}
 

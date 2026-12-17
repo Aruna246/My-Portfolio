@@ -54,7 +54,7 @@ export async function uploadPdf(file: File): Promise<string> {
     formData.append("upload_preset", uploadPreset);
 
     const response = await fetch(
-        `https://api.cloudinary.com/v1_1/${cloudName}/raw/upload`,
+        `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`,
         {
             method: "POST",
             body: formData,
@@ -67,5 +67,6 @@ export async function uploadPdf(file: File): Promise<string> {
         throw new Error(data.error?.message || "PDF upload failed");
     }
 
-    return data.secure_url;
+    const secureUrl: string = data.secure_url;
+    return secureUrl.toLowerCase().endsWith(".pdf") ? secureUrl : `${secureUrl}.pdf`;
 }
