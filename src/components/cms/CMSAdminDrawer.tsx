@@ -44,8 +44,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { ProjectItem, EducationItem } from '../../types';
-import { uploadAssetWithFallback } from '../../services/firebaseService';
-import { uploadImage } from '../../lib/cloudinary';
+import { uploadImage, uploadPdf } from '../../lib/cloudinary';
 
 const POPULAR_SKILL_SUGGESTIONS = [
   'Java',
@@ -1156,13 +1155,10 @@ export const CMSAdminDrawer: React.FC = () => {
     setPdfUploadError('');
     setIsUploadingPdf(true);
     try {
-      const result = await uploadAssetWithFallback(file, 'resumes');
-      if (result.warning) {
-        setPdfUploadError(result.warning);
-      }
+      const secureUrl = await uploadPdf(file);
       updateResumeSettings({
-        pdfUrl: result.url,
-        pdfFileName: result.fileName
+        pdfUrl: secureUrl,
+        pdfFileName: file.name
       });
       triggerSaveNotification();
     } catch (err: any) {
