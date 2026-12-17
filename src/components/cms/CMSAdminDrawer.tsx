@@ -45,6 +45,7 @@ import {
 import confetti from 'canvas-confetti';
 import { ProjectItem, EducationItem } from '../../types';
 import { uploadAssetWithFallback } from '../../services/firebaseService';
+import { uploadImage } from '../../lib/cloudinary';
 
 const POPULAR_SKILL_SUGGESTIONS = [
   'Java',
@@ -296,11 +297,8 @@ const EditableProjectCard: React.FC<EditableProjectCardProps> = ({
 
     setIsUploadingImg(true);
     try {
-      const result = await uploadAssetWithFallback(file, 'projects');
-      if (result.warning) {
-        alert(result.warning);
-      }
-      handleImageChange(result.url);
+      const secureUrl = await uploadImage(file);
+      handleImageChange(secureUrl);
     } catch (err: any) {
       alert(err?.message || 'Failed to upload project image.');
     } finally {
@@ -1192,7 +1190,7 @@ export const CMSAdminDrawer: React.FC = () => {
     triggerSaveNotification();
   };
 
-  // Helper for Project Image Upload (Firebase Storage primary, local server/client fallback)
+  // Helper for Project Image Upload (Cloudinary)
   const handleProjectImageFile = async (file: File, isEdit: boolean = false) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -1206,14 +1204,11 @@ export const CMSAdminDrawer: React.FC = () => {
 
     setIsUploadingNewProjImg(true);
     try {
-      const result = await uploadAssetWithFallback(file, 'projects');
-      if (result.warning) {
-        alert(result.warning);
-      }
+      const secureUrl = await uploadImage(file);
       if (isEdit) {
-        setEditProjectForm((prev) => ({ ...prev, image: result.url }));
+        setEditProjectForm((prev) => ({ ...prev, image: secureUrl }));
       } else {
-        setNewProjectForm((prev) => ({ ...prev, image: result.url }));
+        setNewProjectForm((prev) => ({ ...prev, image: secureUrl }));
       }
     } catch (err: any) {
       alert(err?.message || 'Failed to upload project image.');
